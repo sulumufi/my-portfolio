@@ -7,8 +7,8 @@ export default function ShowOnMap({ id }: { id: string }) {
     <button
       className="tt-show"
       onClick={() => {
+        // Experience scrolls to the map (2D) or to this stop of the journey (3D)
         window.dispatchEvent(new CustomEvent(SHOW_EVENT, { detail: id }));
-        document.getElementById("map")?.scrollIntoView({ behavior: "smooth" });
       }}
     >
       Show on map ↑

@@ -138,6 +138,15 @@ export const EDUCATION = [
 // ---------------------------------------------------------------- helpers
 export const stationById: Record<string, Station> = Object.fromEntries(STATIONS.map((s) => [s.id, s]));
 export const PROJECT_IDS = STATIONS.filter((s) => !s.inter).map((s) => s.id);
+/**
+ * The scroll journey in the 3D city: every project, in the order the train passes it (education first).
+ * AI Agents sits beside the SysCloud upper track, so it comes between Credential Rotation and S3.
+ */
+export const JOURNEY: string[] = (() => {
+  const ids = PROJECT_IDS.filter((id) => id !== "aiagents");
+  ids.splice(ids.indexOf("cred") + 1, 0, "aiagents");
+  return ids;
+})();
 export const onLine = (s: Station, line: LineId) => s.line === line || (s.also ?? []).includes(line);
 export const stopNumber = (s: Station) => STATIONS.filter((x) => x.line === s.line && !x.inter).indexOf(s) + 1;
 

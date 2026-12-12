@@ -47,7 +47,9 @@ button { font: inherit; color: inherit; }
     radial-gradient(ellipse 560px 300px at 0 150px, rgba(246,243,236,.9) 0, rgba(246,243,236,.6) 50%, rgba(246,243,236,0) 100%);
 } /* own stacking context: 3D labels stay under the UI */
 .city3d { position: absolute; inset: 0; }
-.city3d canvas { touch-action: none; }
+.city3d canvas { touch-action: pan-y; } /* vertical swipes scroll the journey; sideways drags orbit */
+.touch-ride .city3d { touch-action: none; } /* the page handles ride swipes itself (canvas and 3D labels alike) */
+:root:has(.touch-ride) { overscroll-behavior: none; }
 .mode-2d .stage { background: var(--paper); }
 .map2d { position: absolute; top: 290px; left: 24px; right: 24px; bottom: 76px; }
 .chat-side .map2d { right: calc(var(--chat-w) + var(--chat-gap) * 2); }
@@ -155,7 +157,6 @@ button { font: inherit; color: inherit; }
 .ticket-desc { font-size: 15px; color: #3E3E45; line-height: 1.55; margin: 14px 0 0; }
 .ticket-sec { margin-top: 18px; }
 .ticket-sec h4 { margin: 0 0 8px; font: 600 11px var(--mono); letter-spacing: 1.5px; text-transform: uppercase; color: var(--muted); }
-.ticket-sec blockquote { margin: 0; padding: 2px 0 2px 12px; border-left: 3px solid; font-size: 14.5px; line-height: 1.55; color: #3E3E45; }
 .ticket-stack { display: flex; gap: 7px; flex-wrap: wrap; }
 .ticket-stack .chip { font-size: 12.5px; padding: 4px 11px; }
 .ticket-rel { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
@@ -171,6 +172,7 @@ button { font: inherit; color: inherit; }
 .ticket-foot { padding: 16px 20px 18px; display: grid; gap: 10px; }
 .ticket-ask { display: flex; align-items: center; justify-content: center; gap: 8px; border: 0; background: var(--ink); color: var(--paper); border-radius: 999px; padding: 11px 16px; font-size: 14px; font-weight: 600; cursor: pointer; }
 .kiosk.sm { width: 20px; height: 20px; font-size: 12px; }
+.ticket-more { display: none; } /* phones in 3D only */
 .ticket-nav { display: flex; justify-content: space-between; gap: 8px; }
 .ticket-nav button { border: 0; background: none; font-size: 13.5px; font-weight: 600; color: var(--muted); cursor: pointer; padding: 4px 0; max-width: 48%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ticket-nav button:hover:not(:disabled) { color: var(--ink); }
@@ -318,6 +320,39 @@ button { font: inherit; color: inherit; }
   body { background: #fff; }
 }
 
+/* ================================================================ scroll journey (3D) */
+/* the wrapper is tall; the stage stays pinned while the page scroll drives the camera */
+.journey > .stage { position: sticky; top: 0; }
+.hero { transition: opacity .45s ease, transform .45s ease; }
+.journeying .hero { opacity: 0; transform: translateY(-8px); }
+/* once the name has faded, only a thin fade under the top bar stays over the city */
+.mode-3d .stage-map::after { transition: opacity .45s ease; }
+.journeying .stage-map::after {
+  background: linear-gradient(180deg, rgba(246,243,236,.85) 0, rgba(246,243,236,.4) 56px, rgba(246,243,236,0) 96px);
+}
+.journeying .hero * { pointer-events: none; }
+
+.jrail {
+  position: absolute; right: 26px; top: 50%; transform: translateY(-50%); z-index: 4;
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
+.chat-side .jrail { right: calc(var(--chat-w) + var(--chat-gap) * 2 + 4px); }
+.jrail-count { font: 11.5px var(--mono); color: #3E3E45; white-space: nowrap; padding: 5px 10px; border-radius: 999px; }
+.jrail-count b { color: var(--ink); font-weight: 700; }
+.jrail-count .touch { display: none; }
+@media (pointer: coarse) { .jrail-count .touch { display: inline; } .jrail-count .mouse { display: none; } }
+.jrail ol {
+  list-style: none; margin: 0; padding: 12px 9px; display: flex; flex-direction: column; gap: 8px;
+  border-radius: 999px;
+}
+.jrail li button {
+  display: block; width: 9px; height: 9px; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+  opacity: .3; transition: opacity .25s, transform .25s, box-shadow .25s;
+}
+.jrail li.past button { opacity: .7; }
+.jrail li.on button { opacity: 1; transform: scale(1.55); box-shadow: 0 0 0 2.5px #fff, 0 2px 6px rgba(27,27,31,.25); }
+.jrail li button:hover, .jrail li button:focus-visible { opacity: 1; transform: scale(1.4); outline: none; }
+
 /* ================================================================ smaller screens */
 @media (max-width: 1179px) {
   .sm { top: 16px; right: 16px; bottom: 16px; width: min(420px, calc(100vw - 32px)); }
@@ -334,6 +369,11 @@ button { font: inherit; color: inherit; }
   .map2d { overflow-x: auto; margin: 0 -16px; padding: 0 16px; -webkit-overflow-scrolling: touch; }
   .map2d-svg { min-width: 860px; height: auto; }
   .swipe-hint { display: block; margin: 6px 0 0; font: 11.5px var(--mono); color: var(--muted); }
+  /* zoom controls sit on the map card, not on the page header */
+  .stage-map { position: relative; }
+  .map2d-zoom, .mode-2d .map2d-zoom { position: absolute; top: 10px; right: 10px; bottom: auto; }
+  .map2d-zoom .hint { display: none; }
+  .map2d-zoom button { width: 40px; height: 40px; }
   .legend { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; }
   .ticket, .mode-2d .ticket { position: fixed; left: 12px; right: 12px; bottom: 12px; top: auto; width: auto; z-index: 45; max-height: 72svh; min-height: 0; }
   .timetable { padding: 64px 16px; }
@@ -343,10 +383,66 @@ button { font: inherit; color: inherit; }
   .tt-skill { grid-template-columns: 1fr; }
   .footer { padding: 70px 20px 120px; }
 }
+/* phones and tablets in 3D: the city fills the screen; the page scroll rides the journey */
+@media (max-width: 999px) {
+  .stage.mode-3d { height: 100svh; min-height: 0; display: block; padding: 0; overflow: hidden; }
+  .mode-3d .stage-map { position: absolute; inset: 0; }
+  /* phones: the readability fade hugs the top bar and the name, instead of washing over the whole city */
+  .mode-3d .stage-map::after {
+    background:
+      linear-gradient(180deg, rgba(246,243,236,.85) 0, rgba(246,243,236,.45) 56px, rgba(246,243,236,0) 96px),
+      linear-gradient(180deg, rgba(246,243,236,0) 60px, rgba(246,243,236,.55) 130px, rgba(246,243,236,.55) 250px, rgba(246,243,236,0) 330px);
+  }
+  .journeying.mode-3d .stage-map::after {
+    background: linear-gradient(180deg, rgba(246,243,236,.85) 0, rgba(246,243,236,.4) 56px, rgba(246,243,236,0) 96px);
+  }
+  .mode-3d .topbar { position: absolute; top: 12px; left: 12px; right: 12px; height: 40px; gap: 8px; }
+  .mode-3d .hero { position: absolute; top: 64px; left: 16px; right: 16px; z-index: 2; pointer-events: none; }
+  .mode-3d .hero h1 { font-size: 34px; letter-spacing: -1px; margin-top: 6px; }
+  .mode-3d .hero-title { font-size: 15px; margin-top: 4px; }
+  .mode-3d .now-pill { margin-top: 10px; font-size: 12px; padding: 6px 12px 6px 10px; }
+  .mode-3d .stage-bottom { position: absolute; left: 12px; right: 12px; bottom: 76px; }
+  .mode-3d .zoom { display: none; } /* pinch and drag do this on touch */
+  /* compact card while riding: title, the big number, two lines; "More" opens the rest */
+  .mode-3d .ticket { max-height: 70svh; }
+  .mode-3d .ticket-scroll { overscroll-behavior: auto; }
+  .mode-3d .ticket-band { padding: 6px 8px 6px 14px; font-size: 10.5px; }
+  .mode-3d .ticket-band button { width: 24px; height: 24px; }
+  .mode-3d .ticket-bd { padding: 10px 14px 2px; }
+  .mode-3d .ticket h3 { font-size: 18px; }
+  .mode-3d .ticket-ctx { font-size: 12px; margin-top: 2px; }
+  .mode-3d .ticket-metric { margin: 8px 0 0; padding: 7px 12px; gap: 10px; }
+  .mode-3d .ticket-big { font-size: 24px; }
+  .mode-3d .ticket-ml { font-size: 12px; }
+  .mode-3d .ticket-desc { font-size: 13.5px; margin-top: 8px; line-height: 1.45; }
+  .mode-3d .ticket-foot { padding: 8px 14px 12px; grid-template-columns: 1fr auto; gap: 8px; }
+  .mode-3d .ticket-nav { grid-column: 1 / -1; }
+  .mode-3d .ticket-ask { padding: 8px 12px; font-size: 13px; white-space: nowrap; }
+  .mode-3d .ticket-ask .ask-long { display: none; }
+  .mode-3d .ticket-more {
+    display: block; border: 1px solid var(--glass-edge); background: rgba(255,255,255,.6); color: var(--ink);
+    border-radius: 999px; padding: 8px 14px; font: 600 13px var(--sans); cursor: pointer;
+  }
+  .mode-3d .ticket:not(.expanded) :is(.ticket-sec, .ticket-perf, .ticket-nav, .ticket-ctx span) { display: none; }
+  .mode-3d .ticket:not(.expanded) .ticket-desc {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .mode-3d .ticket.expanded .ticket-sec:has(.ticket-rel) { display: none; } /* "change here for" lives in 2D */
+  .site:has(.mode-3d .ticket) .sm-launcher { display: none; } /* the sheet has its own "Ask" button */
+  .jrail { right: 8px; gap: 6px; }
+  .jrail ol { padding: 8px 6px; gap: 5px; }
+  .jrail li button { width: 7px; height: 7px; }
+  .jrail-count { font-size: 10.5px; padding: 3px 7px; }
+}
 @media (max-width: 640px) {
   .sm { inset: 0; width: auto; border-radius: 0; }
   .sm-launcher { right: 12px; bottom: 12px; }
   .sm-launcher small { display: none; }
+  .brand .muted { display: none; }
+  .toggle { padding: 4px; }
+  .toggle button { padding: 7px 11px; font-size: 13px; white-space: nowrap; }
+  .topbar { gap: 6px; }
+  .topnav .contact-btn { padding: 8px 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
@@ -376,6 +472,13 @@ button { font: inherit; color: inherit; }
 .map2d-zoom .hint { padding: 6px 12px; border-radius: 999px; color: #3E3E45; }
 
 /* the station card: a thicker pane of frosted glass */
+.jrail ol, .jrail-count {
+  background: var(--glass);
+  border: 1px solid var(--glass-edge);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-shadow);
+}
 .ticket {
   background: var(--glass-strong);
   border: 1px solid var(--glass-edge);

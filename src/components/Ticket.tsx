@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { LINES, contextFor, neighbours, related, stationById, stopNumber } from "@/lib/career";
 
 interface Props {
@@ -10,16 +11,21 @@ interface Props {
 }
 
 export default function Ticket({ id, onClose, onNavigate, onAsk }: Props) {
+  // phones show a compact card; "More" opens the full one (remembered per stop, so a new stop starts compact)
+  const [openId, setOpenId] = useState<string | null>(null);
   const s = id ? stationById[id] : null;
   if (!s || s.inter) return null;
+  const expanded = openId === s.id;
   const L = LINES[s.line];
   const ctx = contextFor(s);
   const { prev, next } = neighbours(s);
   const rel = related(s);
   const clean = s.name.replace(" ✦", "");
+  // one explanation of the project: the detailed write-up, or the short line for campus stops
+  const about = s.line === "campus" ? s.desc : (s.full ?? s.desc);
 
   return (
-    <article className="ticket" aria-live="polite" key={s.id}>
+    <article className={`ticket${expanded ? " expanded" : ""}`} aria-live="polite" key={s.id}>
       <div className="ticket-band" style={{ background: L.color }}>
         <span>
           {L.name.toUpperCase()} · STOP {String(stopNumber(s)).padStart(2, "0")}
@@ -42,14 +48,7 @@ export default function Ticket({ id, onClose, onNavigate, onAsk }: Props) {
             <div className="ticket-ml">{s.ml}</div>
           </div>
 
-          <p className="ticket-desc">{s.desc}</p>
-
-          {s.full && (
-            <section className="ticket-sec">
-              <h4>From the resume</h4>
-              <blockquote style={{ borderColor: L.color }}>{s.full}</blockquote>
-            </section>
-          )}
+          <p className="ticket-desc">{about}</p>
 
           {!!s.stack?.length && (
             <section className="ticket-sec">
@@ -84,7 +83,10 @@ export default function Ticket({ id, onClose, onNavigate, onAsk }: Props) {
 
         <div className="ticket-foot">
           <button className="ticket-ask" onClick={() => onAsk(`Tell me more about ${clean}.`)}>
-            <span className="kiosk sm">i</span> Ask the Station Master about this
+            <span className="kiosk sm">i</span> Ask <span className="ask-long">the Station Master</span> about this
+          </button>
+          <button className="ticket-more" onClick={() => setOpenId(expanded ? null : s.id)} aria-expanded={expanded}>
+            {expanded ? "Less ▴" : "More ▾"}
           </button>
           <div className="ticket-nav">
             <button disabled={!prev} onClick={() => prev && onNavigate(prev.id)} title={prev?.name}>

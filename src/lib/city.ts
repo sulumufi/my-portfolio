@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
-import { LINES, LINE_ORDER, STATIONS, onLine, type LineId, type Station } from "./career";
+import { JOURNEY, LINES, LINE_ORDER, STATIONS, onLine, type LineId, type Station } from "./career";
 
 // Imperative Three.js scene for the 3D city. React talks to it through CityApi.
 
@@ -12,6 +12,8 @@ export interface CityApi {
   flyToStation(id: string): void;
   overview(): void;
   zoom(factor: number): void;
+  /** scroll journey: -1 = overview, 0..JOURNEY.length-1 = at that project (fractions travel between) */
+  setJourney(progress: number): void;
   setRightInset(px: number): void;
   dispose(): void;
 }
@@ -40,6 +42,11 @@ const OVERVIEW = {
   dist: 55,
 };
 const FOCUS_DIR = new THREE.Vector3(0.22, 0.95, 0.85).normalize();
+// the journey camera rides the track like a chase camera: behind and above the train's position, looking ahead
+const RIDE_BACK = 10; // behind the current point on the track
+const RIDE_H = 15; // camera height
+const RIDE_AHEAD = 5; // the camera looks at the ground this far ahead, which puts the current stop mid-screen
+const TICKET_W = 500; // the ticket card's width (plus its margin) on the left of the stage
 
 export function createCity(host: HTMLElement, opts: Options): CityApi {
   const disposables: { dispose(): void }[] = [];
@@ -47,7 +54,9 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
 
   // ------------------------------------------------------------ renderer
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const phone = window.innerWidth < 1000;
+  // phones: a lower render resolution keeps the frame rate up and the battery cooler
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, phone ? 1.5 : 2));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.domElement.style.display = "block";
@@ -63,12 +72,18 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
   const camera = new THREE.PerspectiveCamera(34, 1, 0.4, 420) /* near plane: close views without clipping, still enough depth precision */;
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
-  controls.enableZoom = false; // switched on per wheel event, see onWheel
+  controls.enableZoom = true; // touch pinch zooms; a mouse wheel only zooms with ctrl/cmd (see onWheel)
   controls.zoomToCursor = true;
   controls.zoomSpeed = 1.2;
   controls.maxPolarAngle = Math.PI * 0.485; // tilt almost to the horizon, for street-level views
   controls.minDistance = 3.5;
-  controls.maxDistance = OVERVIEW.dist * 1.05; // just past the overview, so scrolling down soon hands over to the page
+  controls.maxDistance = OVERVIEW.dist * 1.05; // no further out than just past the overview
+  // Touch, decided by the browser per gesture (works whatever the device said at load time):
+  // a vertical swipe scrolls the page, which rides the journey; a sideways drag orbits; pinch zooms.
+  // OrbitControls sets touch-action: none inline; clear it so the stylesheet decides (pan-y, or none while the
+  // page handles touch rides itself). Mice are unaffected.
+  renderer.domElement.style.touchAction = "";
+  controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 
   scene.add(new THREE.HemisphereLight("#FFFFFF", "#D9D2C2", 1.6));
   const sun = new THREE.DirectionalLight("#FFF6E8", 2.2);
@@ -159,7 +174,7 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
   }
 
   // clouds: puffy low-poly clusters drifting slowly, away from the metro so they never hide it
-  const clouds: { g: THREE.Group; v: number; shadow: THREE.Mesh; x0: number; low: boolean }[] = [];
+  const clouds: { g: THREE.Group; v: number; shadow: THREE.Mesh; x0: number; low: boolean; size: number; mats: THREE.SpriteMaterial[] }[] = [];
   {
     // soft puff textures: many overlapping blurred blobs with a little grain, like a lump of dense mist
     const puffTex = (seedP: number) => {
@@ -214,6 +229,8 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
     spots.push([25, -20, 8], [-25, -17, 9], [26, 13, 6.5], [-27, 19, 6]);
     for (const [x, z, y] of spots) {
       const g = new THREE.Group();
+      // own copies of the materials (same textures), so this cloud can fade on its own when the camera flies near
+      const mats = puffMats.map((m) => track(m.clone()));
       // a cumulus: a flat, shaded base and a billowing sunlit top, built from soft camera-facing puffs
       const size = 3 + cr() * 3;
       const n = 22 + Math.floor(cr() * 14);
@@ -222,7 +239,7 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
         const w = Math.sqrt(1 - u * u); // the cloud is fattest in the middle
         const high = cr();
         const lift = high * w * size * 1.1; // billows rise in the middle
-        const sp = new THREE.Sprite(puffMats[Math.floor(cr() * 4) * 2 + (high < 0.3 ? 1 : 0)]);
+        const sp = new THREE.Sprite(mats[Math.floor(cr() * 4) * 2 + (high < 0.3 ? 1 : 0)]);
         sp.position.set(u * size * 2.4, lift, (cr() - 0.5) * size * 1.4 * w);
         const r = size * (0.9 + w * 1.1) * (0.7 + cr() * 0.5);
         sp.scale.set(r * 1.25, r, 1);
@@ -231,7 +248,7 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
       }
       // a long, flat haze under the base
       for (let k = 0; k < 5; k++) {
-        const sp = new THREE.Sprite(puffMats[1 + 2 * (k % 4)]);
+        const sp = new THREE.Sprite(mats[1 + 2 * (k % 4)]);
         sp.position.set((k / 4 - 0.5) * size * 4, -size * 0.15, 0);
         sp.scale.set(size * 2.6, size * 0.9, 1);
         g.add(sp);
@@ -242,7 +259,7 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
       shadow.scale.set(size * 6.5, 1, size * 3.5);
       shadow.position.set(x, 0.06, z);
       scene.add(shadow);
-      clouds.push({ g, v: 0.5 + cr() * 0.5, shadow, x0: x, low: y < 12 });
+      clouds.push({ g, v: 0.5 + cr() * 0.5, shadow, x0: x, low: y < 12, size, mats });
     }
   }
 
@@ -276,6 +293,15 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
       flocks.push({ g, wings, ...f });
     }
   }
+  /** clouds thin out as the camera comes close, so a low (journey / phone) camera never flies into a white wall */
+  const fadeClouds = () => {
+    for (const c of clouds) {
+      const d = camera.position.distanceTo(c.g.position);
+      const o = THREE.MathUtils.smoothstep(d, c.size * 4, c.size * 8);
+      c.g.visible = o > 0.01;
+      if (c.mats[0].opacity !== o) for (const m of c.mats) m.opacity = o;
+    }
+  };
   const updateBackdrop = (t: number, dt: number) => {
     for (const c of clouds) {
       if (c.low) c.g.position.x = c.x0 + Math.sin(t * 0.05 * c.v + c.x0) * 3; // mist banks sway, never drift over the network
@@ -1009,6 +1035,24 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
     legEnds.push({ line: id, end: trainPath.getLength() });
   }
   const trainLen = trainPath.getLength();
+  /** arc length along the train route of each journey stop (the point on the track nearest the station) */
+  const stopL = (() => {
+    const N = 1600;
+    const pts = Array.from({ length: N + 1 }, (_, j) => trainPath.getPointAt(j / N));
+    return JOURNEY.map((id) => {
+      const s = STATIONS.find((x) => x.id === id)!;
+      const q = W(s.x, s.y);
+      let best = 0, bestD = Infinity;
+      pts.forEach((p, j) => {
+        const d = (p.x - q.x) ** 2 + (p.z - q.z) ** 2;
+        if (d < bestD) {
+          bestD = d;
+          best = j;
+        }
+      });
+      return (best / N) * trainLen;
+    });
+  })();
   const lineAt = (u: number) => (legEnds.find((l) => u * trainLen <= l.end) ?? legEnds[legEnds.length - 1]).line;
   // the whole train sits on the line: rear bogie at the first station, nose at the last
   const HEAD_START = ((CARS - 1) * CAR_GAP + 0.5) / trainLen;
@@ -1052,9 +1096,47 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
   }
 
   // ------------------------------------------------------------ camera
+  /** null = the visitor (or a fly-to) has the camera; a number = the page scroll drives it */
+  let journeyP: number | null = null;
+  const jT = new THREE.Vector3(), jP = new THREE.Vector3(), jT2 = new THREE.Vector3(), jP2 = new THREE.Vector3();
+  const rideP = new THREE.Vector3(), rideA = new THREE.Vector3(), rideB = new THREE.Vector3();
+  /** chase-camera pose at arc length L along the train route */
+  function ride(L: number, outT: THREE.Vector3, outP: THREE.Vector3) {
+    const at = (d: number, out: THREE.Vector3) => trainPath.getPointAt(THREE.MathUtils.clamp(d / trainLen, 0, 1), out);
+    at(L, rideP);
+    // direction of travel, averaged over a few units so corners turn smoothly
+    at(L + 4, rideA).sub(at(L - 4, rideB)).setY(0);
+    if (rideA.lengthSq() < 1e-6) rideA.set(1, 0, 0);
+    rideA.normalize();
+    // a narrow portrait screen sees less to the sides, so the camera rides higher and further back
+    const k = host.clientWidth < host.clientHeight ? 1.7 : 1;
+    outT.copy(rideP).addScaledVector(rideA, RIDE_AHEAD * k).setY(0);
+    outP.copy(rideP).addScaledVector(rideA, -RIDE_BACK * k).setY(RIDE_H * k);
+  }
+  /** journey pose for a scroll progress: -1 = overview, i = at JOURNEY[i], fractions travel along the track */
+  function journeyPose(progress: number, outT: THREE.Vector3, outP: THREE.Vector3) {
+    const last = JOURNEY.length - 1;
+    const p = THREE.MathUtils.clamp(progress, -1, last);
+    // dwell at each stop, glide in between; reduced motion cuts from stop to stop
+    const i = opts.reducedMotion ? Math.round(p) : Math.floor(p);
+    let k = opts.reducedMotion ? 0 : THREE.MathUtils.clamp((p - i - 0.15) / 0.7, 0, 1);
+    k = k * k * (3 - 2 * k);
+    if (i < 0) {
+      outT.copy(OVERVIEW.target);
+      outP.copy(OVERVIEW.target).addScaledVector(OVERVIEW.dir, OVERVIEW.dist);
+      if (k > 0) {
+        ride(stopL[0], jT2, jP2);
+        outT.lerp(jT2, k);
+        outP.lerp(jP2, k);
+      }
+      return;
+    }
+    ride(i < last ? THREE.MathUtils.lerp(stopL[i], stopL[i + 1], k) : stopL[last], outT, outP);
+  }
   let fly: { t: number; dur: number; fromT: THREE.Vector3; fromP: THREE.Vector3; toT: THREE.Vector3; toP: THREE.Vector3 } | null = null;
   function flyTo(target: THREE.Vector3, dist: number, dir = FOCUS_DIR) {
     const pos = target.clone().add(dir.clone().multiplyScalar(dist));
+    journeyP = null;
     if (opts.reducedMotion) {
       controls.target.copy(target);
       camera.position.copy(pos);
@@ -1069,25 +1151,23 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
     return box.getCenter(new THREE.Vector3()).add(new THREE.Vector3(-1.5, 0, -2.5));
   }
   /*
-   * Wheel: zoom the city, but never trap the page.
-   *  - page scrolled down at all (map not fully in view) -> plain page scroll
-   *  - scrolling up -> zoom in
-   *  - scrolling down -> zoom out until the overview, then the page scrolls on
-   *  - trackpad pinch (ctrlKey) -> always zoom
+   * Wheel: a plain scroll belongs to the page, where it drives the career journey.
+   * Trackpad pinch (ctrlKey) or ctrl/cmd + wheel zooms the city instead.
    * Decided in the capture phase, before OrbitControls' own wheel handler runs.
    */
   const onWheel = (e: WheelEvent) => {
-    const inView = host.getBoundingClientRect().top > -2;
-    const dist = camera.position.distanceTo(controls.target);
-    const atOuterLimit = dist >= controls.maxDistance - 0.5;
-    const zoom = e.ctrlKey || (inView && (e.deltaY < 0 || !atOuterLimit));
+    const zoom = e.ctrlKey || e.metaKey;
     controls.enableZoom = zoom;
-    if (zoom) fly = null; // the user takes over from any camera flight
+    if (!zoom) setTimeout(() => (controls.enableZoom = true)); // back on for touch pinch, after OrbitControls saw this wheel
+    if (zoom) {
+      fly = null; // the user takes over from any camera flight
+      journeyP = null;
+    }
   };
   host.addEventListener("wheel", onWheel, { capture: true, passive: true });
 
   /** the orbit target stays over the metro network */
-  const BOUNDS = { minX: -17, maxX: 16, minZ: -10, maxZ: 10 };
+  const BOUNDS = { minX: -17, maxX: 16, minZ: -14, maxZ: 10 }; // minZ leaves room for the journey camera at the northern Instinct Line
 
   const overviewPos = () => OVERVIEW.target.clone().add(OVERVIEW.dir.clone().multiplyScalar(OVERVIEW.dist));
 
@@ -1102,13 +1182,16 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
 
   // ------------------------------------------------------------ sizing
   let rightInset = 0;
+  let leftShift = 0; // eased towards TICKET_W while a ticket is open (desktop: the card is on the left)
+  let upShift = 0; // phones: the card is a bottom sheet, so the city moves up into the space above it
   function resize() {
     const w = host.clientWidth, h = host.clientHeight;
     if (!w || !h) return;
     renderer.setSize(w, h);
     labelRenderer.setSize(w, h);
     camera.aspect = w / h;
-    camera.setViewOffset(w, h, rightInset / 2, 0, w, h); // centre the map beside the chat panel
+    // centre the map beside the chat panel (right) and, during the journey, beside the ticket (left)
+    camera.setViewOffset(w, h, (rightInset - leftShift) / 2, upShift / 2, w, h);
     camera.updateProjectionMatrix();
   }
   const ro = new ResizeObserver(resize);
@@ -1129,6 +1212,11 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
     if (hit) opts.onSelect(hit.object.userData.station as string);
   };
   renderer.domElement.addEventListener("pointerdown", onDown);
+  const onControlStart = () => {
+    journeyP = null; // orbiting pauses the journey until the next scroll
+    fly = null;
+  };
+  controls.addEventListener("start", onControlStart);
   renderer.domElement.addEventListener("pointerup", onUp);
 
   // hover: buildings lift and glow under the cursor (picked once per frame, in tick)
@@ -1179,12 +1267,29 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
       updateBackdrop(t, dt);
     }
 
-    if (fly) {
+    if (journeyP !== null) {
+      journeyPose(journeyP, jT, jP);
+      const a = opts.reducedMotion ? 1 : 1 - Math.exp(-dt * 4.5);
+      controls.target.lerp(jT, a);
+      camera.position.lerp(jP, a);
+    } else if (fly) {
       fly.t += dt / fly.dur;
       const k = ease(THREE.MathUtils.clamp(fly.t, 0, 1));
       controls.target.lerpVectors(fly.fromT, fly.toT, k);
       camera.position.lerpVectors(fly.fromP, fly.toP, k);
       if (fly.t >= 1) fly = null;
+    }
+    {
+      // while a ticket is open (journey or click), the city centres in the space beside / above it
+      const wide = window.innerWidth >= 1000;
+      const wantL = selected && wide ? TICKET_W : 0;
+      const wantU = selected && !wide ? host.clientHeight * 0.3 : 0;
+      if (Math.abs(wantL - leftShift) > 0.5 || Math.abs(wantU - upShift) > 0.5) {
+        const a = opts.reducedMotion ? 1 : 1 - Math.exp(-dt * 4.5);
+        leftShift += (wantL - leftShift) * a;
+        upShift += (wantU - upShift) * a;
+        resize();
+      }
     }
 
     // first station -> last station, wait, vanish, reappear at the first station
@@ -1229,6 +1334,7 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
 
     controls.update();
     skyDome.position.copy(camera.position); // the sky travels with the camera
+    fadeClouds();
     // panning or zooming at the cursor may not wander off the network
     {
       const t2 = controls.target;
@@ -1278,6 +1384,10 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
       const d = THREE.MathUtils.clamp(dir.length() * factor, controls.minDistance, controls.maxDistance);
       flyTo(controls.target.clone(), d, dir.normalize());
     },
+    setJourney(progress) {
+      journeyP = progress;
+      fly = null;
+    },
     setRightInset(px) {
       rightInset = px;
       resize();
@@ -1291,6 +1401,7 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
       renderer.domElement.removeEventListener("pointermove", onMove);
       renderer.domElement.removeEventListener("pointerleave", onLeave);
       host.removeEventListener("wheel", onWheel, { capture: true });
+      controls.removeEventListener("start", onControlStart);
       controls.dispose();
       disposables.forEach((d) => d.dispose());
       renderer.dispose();
