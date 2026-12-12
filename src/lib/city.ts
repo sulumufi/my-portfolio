@@ -14,6 +14,8 @@ export interface CityApi {
   zoom(factor: number): void;
   /** scroll journey: -1 = overview, 0..JOURNEY.length-1 = at that project (fractions travel between) */
   setJourney(progress: number): void;
+  /** true: the visitor cannot orbit or zoom (phones, where the journey is the only camera) */
+  setLocked(locked: boolean): void;
   setRightInset(px: number): void;
   dispose(): void;
 }
@@ -1383,6 +1385,9 @@ export function createCity(host: HTMLElement, opts: Options): CityApi {
       const dir = camera.position.clone().sub(controls.target);
       const d = THREE.MathUtils.clamp(dir.length() * factor, controls.minDistance, controls.maxDistance);
       flyTo(controls.target.clone(), d, dir.normalize());
+    },
+    setLocked(locked) {
+      controls.enabled = !locked;
     },
     setJourney(progress) {
       journeyP = progress;

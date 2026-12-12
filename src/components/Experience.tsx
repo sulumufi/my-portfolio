@@ -17,9 +17,6 @@ import Ticket from "./Ticket";
 const City3D = dynamic(() => import("./City3D"), { ssr: false });
 
 const CHAT_INSET = 408; // chat panel width + gap
-// scroll journey (3D): the overview, then one stop per project, plus a short dwell at the end
-const STOP_VH = 38; // scroll length per stop, in % of the screen height
-const UNITS = JOURNEY.length + 0.5;
 
 function useMedia(query: string) {
   return useSyncExternalStore(
@@ -38,11 +35,15 @@ export default function Experience({ children }: { children: ReactNode }) {
   const wide = useMedia("(min-width: 1180px)");
   const reduced = useMedia("(prefers-reduced-motion: reduce)");
   const touch = useMedia("(pointer: coarse)");
+  const narrow = useMedia("(max-width: 999px)");
+  /** phones (and small touch screens): 2D by default; in 3D the camera is a guided ride, scroll is the only input */
+  const phone = touch || narrow;
   const webgl = useSyncExternalStore(noop, hasWebGL, () => false);
 
   const [modePref, setModePref] = useState<"2d" | "3d" | null>(null);
   const can3D = webgl; // phones too: the 3D city is lighter there (see createCity)
-  const mode = can3D ? (modePref ?? "3d") : "2d";
+  // everyone starts on the plain 2D map; the 3D city is an optional extra
+  const mode = can3D ? (modePref ?? "2d") : "2d";
 
   const [chatPref, setChatPref] = useState<boolean | null>(null);
   // the chat starts closed in both views; the visitor opens it from the launcher or a ticket
@@ -87,19 +88,12 @@ export default function Experience({ children }: { children: ReactNode }) {
     city.current?.flyToStation(id);
   }, []);
 
-  // ---------------------------------------------------------- scroll journey (3D)
+  // ---------------------------------------------------------- the ride (3D)
+  // 3D is the map only. It opens on the overview; the first scroll / swipe down glides to the first stop,
+  // then scrolling rides forward and back between stops, never back out to the overview.
   const journeyOn = mode === "3d";
-  /** touch screens ride with their own swipe handling (finger down = forward), not page scroll */
-  const touchRide = journeyOn && touch;
-  /** -1 at the top of the map, then 0..JOURNEY.length-1 as the page scrolls past each project */
-  const readProgress = useCallback(() => {
-    const el = journeyEl.current;
-    if (!el) return -1;
-    const r = el.getBoundingClientRect();
-    const total = r.height - window.innerHeight;
-    const frac = total > 0 ? Math.min(1, Math.max(0, -r.top / total)) : 0;
-    return Math.min(-1 + frac * UNITS, JOURNEY.length - 1);
-  }, []);
+  /** phones: the ride is the only camera (no orbit / zoom) */
+  const lockCamera = journeyOn && phone;
 
   const applyProgress = useCallback((p: number) => {
     if (p === progressRef.current) return;
@@ -113,34 +107,12 @@ export default function Experience({ children }: { children: ReactNode }) {
     setSelected(id);
     if (id) setFocus((f) => (f && !onLine(stationById[id], f) ? null : f));
   }, []);
-  const syncJourney = useCallback(() => applyProgress(readProgress()), [applyProgress, readProgress]);
 
-  // mouse / trackpad: the page scroll drives the journey
-  useEffect(() => {
-    if (!journeyOn || touchRide) return;
-    let raf = 0;
-    const onScroll = () => {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(syncJourney);
-    };
-    onScroll(); // a reload mid-journey picks up where the page is
-    window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
-      progressRef.current = -1;
-      stopRef.current = -1;
-    };
-  }, [journeyOn, touchRide, syncJourney]);
-
-  // touch: drag down to ride forward, up to go back; sideways drags still orbit, pinch still zooms
   const rideAnim = useRef(0);
   const glideTo = useCallback(
-    (target: number) => {
+    (target: number, ms = 420) => {
       cancelAnimationFrame(rideAnim.current);
-      const p0 = progressRef.current, t0 = performance.now(), dur = reduced ? 1 : 420;
+      const p0 = progressRef.current, t0 = performance.now(), dur = reduced ? 1 : ms;
       const step = (now: number) => {
         const k = Math.min(1, (now - t0) / dur);
         applyProgress(p0 + (target - p0) * (1 - (1 - k) ** 3));
@@ -150,93 +122,112 @@ export default function Experience({ children }: { children: ReactNode }) {
     },
     [applyProgress, reduced],
   );
+
   useEffect(() => {
     const el = journeyEl.current;
-    if (!touchRide || !el) return;
-    window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY, behavior: "instant" });
+    if (!journeyOn || !el) return;
+    window.scrollTo({ top: 0, behavior: "instant" });
     const last = JOURNEY.length - 1;
-    const clamp = (v: number) => Math.min(last, Math.max(-1, v));
+    const clamp = (v: number) => Math.min(last, Math.max(0, v)); // once riding, the first stop is the floor
     const PX = Math.max(110, window.innerHeight * 0.2); // finger travel per stop
-    let id: number | null = null, x0 = 0, y0 = 0, lastY = 0, lastT = 0, v = 0, pointers = 0;
-    let axis: "x" | "y" | null = null;
+    const WHEEL = PX * 2.2; // wheel delta per stop
+    let busyUntil = 0; // ignore input while the camera makes its first approach
+    /** true if this input was used up starting the ride (overview -> first stop) */
+    const start = (forward: boolean) => {
+      if (performance.now() < busyUntil) return true;
+      if (progressRef.current >= 0) return false;
+      if (forward) {
+        glideTo(0, 1600);
+        busyUntil = performance.now() + 1300;
+      }
+      return true;
+    };
+
+    // touch: drag down = forward, up = back (desktop mouse drags still orbit)
+    let id: number | null = null, lastY = 0, lastT = 0, v = 0, startY = 0;
     const settle = () => glideTo(clamp(Math.round(progressRef.current + Math.max(-2, Math.min(2, (v * 260) / PX)))));
     const down = (e: PointerEvent) => {
-      if (e.pointerType !== "touch") return;
-      pointers++;
-      if (pointers > 1) {
-        // a second finger: this is a pinch, not a ride
-        if (axis === "y") settle();
-        id = null;
-        axis = null;
-        return;
-      }
+      if (id !== null || e.pointerType === "mouse") return; // one finger rides; extra fingers are ignored
       if (!(e.target instanceof Element) || !e.target.closest(".city3d")) return;
-      cancelAnimationFrame(rideAnim.current);
       id = e.pointerId;
-      x0 = e.clientX;
-      y0 = lastY = e.clientY;
+      lastY = startY = e.clientY;
       lastT = e.timeStamp;
       v = 0;
-      axis = null;
     };
     const move = (e: PointerEvent) => {
       if (e.pointerId !== id) return;
-      if (!axis) {
-        const dx = e.clientX - x0, dy = e.clientY - y0;
-        if (Math.hypot(dx, dy) < 8) return;
-        axis = Math.abs(dy) > Math.abs(dx) ? "y" : "x";
-        if (axis === "x") {
-          id = null; // sideways: let the camera orbit
-          return;
-        }
-      }
-      e.stopPropagation(); // the orbit controls never see a ride drag
+      e.stopPropagation();
       const dy = e.clientY - lastY;
+      if (progressRef.current < 0 || performance.now() < busyUntil) {
+        if (Math.abs(e.clientY - startY) > 24 && start(e.clientY > startY)) id = null;
+        return;
+      }
+      cancelAnimationFrame(rideAnim.current);
       v = 0.75 * v + 0.25 * (dy / Math.max(1, e.timeStamp - lastT));
       lastY = e.clientY;
       lastT = e.timeStamp;
       applyProgress(clamp(progressRef.current + dy / PX));
     };
     const up = (e: PointerEvent) => {
-      if (e.pointerType === "touch") pointers = Math.max(0, pointers - 1);
       if (e.pointerId !== id) return;
       id = null;
-      if (axis === "y") settle();
-      axis = null;
+      if (progressRef.current >= 0) settle();
     };
+
+    // wheel / trackpad: scroll down = forward
+    let wheelIdle = 0;
+    const wheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return; // pinch / ctrl-zoom belongs to the camera
+      e.preventDefault();
+      if (start(e.deltaY > 0)) return;
+      cancelAnimationFrame(rideAnim.current);
+      applyProgress(clamp(progressRef.current + e.deltaY / WHEEL));
+      clearTimeout(wheelIdle);
+      wheelIdle = window.setTimeout(() => glideTo(clamp(Math.round(progressRef.current))), 180);
+    };
+
+    // keyboard: arrows, Page Up/Down, space
+    const key = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, button, a, [contenteditable]")) return;
+      const dir = ["ArrowDown", "PageDown", " "].includes(e.key) ? 1 : ["ArrowUp", "PageUp"].includes(e.key) ? -1 : 0;
+      if (!dir) return;
+      e.preventDefault();
+      if (start(dir > 0)) return;
+      glideTo(clamp(Math.round(progressRef.current) + dir));
+    };
+
     const opts = { capture: true };
     el.addEventListener("pointerdown", down, opts);
     el.addEventListener("pointermove", move, opts);
     el.addEventListener("pointerup", up, opts);
     el.addEventListener("pointercancel", up, opts);
+    el.addEventListener("wheel", wheel, { passive: false });
+    window.addEventListener("keydown", key);
     return () => {
+      clearTimeout(wheelIdle);
       cancelAnimationFrame(rideAnim.current);
       el.removeEventListener("pointerdown", down, opts);
       el.removeEventListener("pointermove", move, opts);
       el.removeEventListener("pointerup", up, opts);
       el.removeEventListener("pointercancel", up, opts);
+      el.removeEventListener("wheel", wheel);
+      window.removeEventListener("keydown", key);
+      progressRef.current = -1;
+      stopRef.current = -1;
     };
-  }, [touchRide, applyProgress, glideTo]);
+  }, [journeyOn, applyProgress, glideTo]);
 
-  /** in 3D every "go to this station" is a jump along the journey, so scroll and camera agree */
+  /** in 3D every "go to this station" is a glide along the ride, so the rail, card and camera agree */
   const goTo = useCallback(
     (id: string) => {
-      const el = journeyEl.current;
       const idx = JOURNEY.indexOf(id);
-      if (!journeyOn || !el || idx < 0) {
+      if (!journeyOn || idx < 0) {
         showStation(id);
         return;
       }
-      if (touchRide) {
-        glideTo(idx);
-        return;
-      }
-      const top = el.getBoundingClientRect().top + window.scrollY;
-      const total = el.offsetHeight - window.innerHeight;
-      window.scrollTo({ top: Math.ceil(top + ((idx + 1) / UNITS) * total), behavior: "instant" });
-      syncJourney();
+      glideTo(idx, progressRef.current < 0 ? 1600 : 700);
     },
-    [journeyOn, touchRide, showStation, syncJourney, glideTo],
+    [journeyOn, showStation, glideTo],
   );
   const goToRef = useRef(goTo);
   useEffect(() => {
@@ -302,8 +293,7 @@ export default function Experience({ children }: { children: ReactNode }) {
     <div className={`site${chatSide ? " chat-side" : ""}`}>
       <div
         ref={journeyEl}
-        className={journeyOn ? `journey${touchRide ? " touch-ride" : ""}` : undefined}
-        style={journeyOn && !touchRide ? { height: `calc(100svh + ${(UNITS * STOP_VH).toFixed(1)}svh)` } : undefined}
+        className={journeyOn ? "journey touch-ride" : undefined}
       >
       <section id="map" className={`stage mode-${mode}${journeyOn && stop >= 0 ? " journeying" : ""}`}>
         <div className="stage-map">
@@ -315,6 +305,7 @@ export default function Experience({ children }: { children: ReactNode }) {
               reducedMotion={reduced}
               onSelect={goTo}
               onReady={onReady}
+              locked={lockCamera}
             />
           ) : (
             <div className="map2d">

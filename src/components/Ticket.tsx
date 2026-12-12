@@ -83,7 +83,10 @@ export default function Ticket({ id, onClose, onNavigate, onAsk }: Props) {
 
         <div className="ticket-foot">
           <button className="ticket-ask" onClick={() => onAsk(`Tell me more about ${clean}.`)}>
-            <span className="kiosk sm">i</span> Ask <span className="ask-long">the Station Master</span> about this
+            <span className="kiosk sm">i</span>
+            <span>
+              Ask <span className="ask-long">the Station Master </span>about this
+            </span>
           </button>
           <button className="ticket-more" onClick={() => setOpenId(expanded ? null : s.id)} aria-expanded={expanded}>
             {expanded ? "Less ▴" : "More ▾"}

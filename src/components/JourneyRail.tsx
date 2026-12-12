@@ -20,8 +20,8 @@ export default function JourneyRail({ stop, onJump }: Props) {
           </>
         ) : (
           <>
-            <span className="mouse">Scroll to ride ↓</span>
-            <span className="touch">Drag down to ride ↓</span>
+            <span className="mouse">Scroll to start ↓</span>
+            <span className="touch">Drag down to start ↓</span>
           </>
         )}
       </div>
