@@ -62,6 +62,27 @@ export default function StationMaster({ open, onOpenChange, onAction, pending }:
   }, [msgs]);
   useEffect(() => () => abortRef.current?.abort(), []);
 
+  // Phones: size the sheet to the visible viewport, so Safari's toolbars and the on-screen keyboard never
+  // cover the input or push the Send button off screen. (The CSS uses these vars only on narrow screens.)
+  const sheetRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    const el = sheetRef.current;
+    if (!open || !vv || !el) return;
+    const fit = () => {
+      el.style.setProperty("--vv-h", `${vv.height}px`);
+      el.style.setProperty("--vv-top", `${vv.offsetTop}px`);
+      bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
+    };
+    fit();
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
+    return () => {
+      vv.removeEventListener("resize", fit);
+      vv.removeEventListener("scroll", fit);
+    };
+  }, [open]);
+
   const askRef = useRef<(q: string) => void>(() => {});
   useEffect(() => {
     askRef.current = ask;
@@ -157,7 +178,7 @@ export default function StationMaster({ open, onOpenChange, onAction, pending }:
           </span>
         </button>
       )}
-      <aside className={`sm${open ? " open" : ""}`} aria-label="Station Master chat" aria-hidden={!open}>
+      <aside ref={sheetRef} className={`sm${open ? " open" : ""}`} aria-label="Station Master chat" aria-hidden={!open}>
         <header className="sm-head">
           <div className="kiosk">i</div>
           <div className="sm-title">

@@ -97,14 +97,50 @@ export default function Map2D({ focus, selected, onSelect }: Props) {
     return () => el.removeEventListener("wheel", onWheel);
   }, [zoomAt]);
 
-  // keep the chosen stop in view when zoomed in
+  /** On phones the map is wider than the screen and scrolls sideways: bring svg x-range [x0, x1] into view. */
+  const revealX = useCallback((x0: number, x1: number) => {
+    const el = svg.current;
+    const box = el?.parentElement;
+    if (!el || !box || box.scrollWidth <= box.clientWidth + 1) return;
+    const v = viewRef.current;
+    const r = el.getBoundingClientRect();
+    const k = Math.min(r.width / v.w, r.height / v.h); // preserveAspectRatio "meet"
+    const left = r.left - box.getBoundingClientRect().left + box.scrollLeft + (r.width - v.w * k) / 2;
+    const p0 = left + (x0 - v.x) * k, p1 = left + (x1 - v.x) * k, pad = 28;
+    const inView = p0 >= box.scrollLeft + pad && p1 <= box.scrollLeft + box.clientWidth - pad;
+    if (inView) return;
+    const target = p1 - p0 <= box.clientWidth - pad * 2 ? (p0 + p1) / 2 - box.clientWidth / 2 : p0 - pad;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    box.scrollTo({ left: Math.max(0, target), behavior: reduce ? "auto" : "smooth" });
+  }, []);
+
+  // picking a line brings the whole line into view: zoom out to fit it if needed, then scroll it on screen
+  useEffect(() => {
+    if (!focus) return;
+    const pts = STATIONS.filter((s) => onLine(s, focus));
+    if (!pts.length) return;
+    const xs = pts.map((s) => s.x), ys = pts.map((s) => s.y);
+    const x0 = Math.min(...xs) - 90, x1 = Math.max(...xs) + 90, y0 = Math.min(...ys) - 70, y1 = Math.max(...ys) + 90;
+    const v = viewRef.current;
+    if (v.w < BASE.w - 1 && (x0 < v.x || x1 > v.x + v.w || y0 < v.y || y1 > v.y + v.h)) {
+      // zoomed in and the line does not fit: frame it (keeping the map's aspect ratio)
+      const w = Math.max(x1 - x0, ((y1 - y0) * BASE.w) / BASE.h, v.w);
+      animateTo({ x: (x0 + x1) / 2 - w / 2, y: (y0 + y1) / 2 - (w * BASE.h) / BASE.w / 2, w, h: (w * BASE.h) / BASE.w });
+      window.setTimeout(() => revealX(x0, x1), 300); // after the zoom animation (260 ms)
+    } else {
+      revealX(x0, x1);
+    }
+  }, [focus, animateTo, revealX]);
+
+  // keep the chosen stop in view: pan when zoomed in, scroll sideways on phones
   useEffect(() => {
     const s = selected ? stationById[selected] : null;
+    if (!s) return;
     const v = viewRef.current;
-    if (!s || v.w >= BASE.w - 1) return;
+    if (v.w >= BASE.w - 1) return revealX(s.x - 90, s.x + 90);
     if (s.x > v.x + v.w * 0.15 && s.x < v.x + v.w * 0.85 && s.y > v.y + v.h * 0.15 && s.y < v.y + v.h * 0.85) return;
     animateTo({ ...v, x: s.x - v.w / 2, y: s.y - v.h / 2 });
-  }, [selected, animateTo]);
+  }, [selected, animateTo, revealX]);
 
   useEffect(() => () => cancelAnimationFrame(anim.current), []);
 
