@@ -1,140 +1,86 @@
-import Anthropic from "@anthropic-ai/sdk";
-import { z } from "zod";
-import { LINE_ORDER, PROJECT_IDS, profile } from "@/lib/career";
-import type { ChatEvent } from "@/lib/chatTypes";
-import { SYSTEM_PROMPT, TOOLS } from "@/lib/prompt";
-import { check } from "@/lib/rateLimit";
+// Thin proxy to the Station Master backend (career-metro-rag).
+// The browser keeps calling same-origin /api/chat; the backend URL and shared secret stay server-side.
+// The request body and the NDJSON response stream pass through unchanged.
 
-const MODEL = "claude-opus-5-5";
-const MAX_TOOL_TURNS = 3;
+import { profile } from "@/lib/career";
 
-const Body = z.object({
-  question: z.string().trim().min(1).max(500),
-  history: z
-    .array(z.object({ q: z.string().max(500), a: z.string().max(2000) }))
-    .max(6)
-    .default([]),
-});
-const LineInput = z.object({ line: z.enum([...LINE_ORDER, "all"]) });
-const StationInput = z.object({ station: z.enum(PROJECT_IDS as [string, ...string[]]) });
+const MAX_BODY_BYTES = 16 * 1024; // a question + short history is far smaller
+
+// Long answers stream for a while; give the function room (seconds) instead of the platform default.
+export const maxDuration = 60;
+
+const offline = () =>
+  Response.json(
+    { error: `The Station Master is offline right now. You can still explore the map, or email Sulaiman at ${profile.email}.` },
+    { status: 503 },
+  );
+
+// The production backend. BACKEND_URL overrides it (e.g. http://localhost:8787 while developing the backend).
+const DEFAULT_BACKEND_URL = "https://my-portfolio-backend-tau-three.vercel.app";
 
 export async function POST(req: Request) {
-  let body: z.infer<typeof Body>;
-  try {
-    body = Body.parse(await req.json());
-  } catch {
+  const backendUrl = process.env.BACKEND_URL || DEFAULT_BACKEND_URL;
+
+  const body = await req.text();
+  if (body.length > MAX_BODY_BYTES) {
     return Response.json({ error: "Please ask a question of up to 500 characters." }, { status: 400 });
   }
 
+  // The backend rate-limits per visitor, so pass the visitor's IP along. On Vercel the platform rewrites
+  // X-Forwarded-For on the way into the backend (it would show this server's IP), so also send X-Visitor-IP.
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "local";
-  const limit = check(ip);
-  if (!limit.ok) return Response.json({ error: limit.reason }, { status: 429 });
+  if (!process.env.BACKEND_SECRET && process.env.NODE_ENV === "production") {
+    console.error("[station-master] BACKEND_SECRET is not set: the backend will reject /chat");
+  }
 
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (e: ChatEvent) => {
-        try {
-          controller.enqueue(encoder.encode(JSON.stringify(e) + "\n"));
-        } catch {
-          /* client went away */
-        }
-      };
-      try {
-        await answer(body, send, req.signal);
-      } catch (err) {
-        console.error("[station-master]", err);
-        send({ t: "error", v: friendly(err) });
-      } finally {
-        send({ t: "done" });
-        try {
-          controller.close();
-        } catch {
-          /* already closed */
-        }
-      }
-    },
-  });
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${backendUrl.replace(/\/+$/, "")}/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Backend-Secret": process.env.BACKEND_SECRET ?? "",
+        "X-Forwarded-For": ip,
+        "X-Visitor-IP": ip,
+        // Only if the backend's Vercel project has Deployment Protection on: its
+        // "Protection Bypass for Automation" secret lets this server through.
+        ...(process.env.BACKEND_PROTECTION_BYPASS
+          ? { "x-vercel-protection-bypass": process.env.BACKEND_PROTECTION_BYPASS }
+          : {}),
+      },
+      redirect: "manual", // a protection / login redirect must surface as an error, not be followed
+      body,
+      signal: req.signal, // visitor closes the chat → stop the backend too
+      cache: "no-store",
+    });
+  } catch (err) {
+    if (req.signal.aborted) return new Response(null, { status: 499 });
+    console.error("[station-master] backend unreachable:", err);
+    return offline();
+  }
 
-  return new Response(stream, {
+  if (upstream.status === 401) {
+    console.error("[station-master] backend rejected BACKEND_SECRET: the two projects' secrets do not match");
+    return offline();
+  }
+  if ((upstream.status >= 300 && upstream.status < 400) || upstream.status === 403) {
+    console.error(
+      `[station-master] backend answered ${upstream.status}: it is behind Vercel Deployment Protection. ` +
+        "Turn protection off for its production domain, or set BACKEND_PROTECTION_BYPASS.",
+    );
+    return offline();
+  }
+  if (upstream.status === 404) {
+    console.error(`[station-master] backend not found at ${backendUrl}: check BACKEND_URL`);
+    return offline();
+  }
+
+  return new Response(upstream.body, {
+    status: upstream.status,
     headers: {
-      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Content-Type": upstream.headers.get("content-type") ?? "application/json",
       "Cache-Control": "no-store",
       "X-Accel-Buffering": "no",
     },
   });
-}
-
-async function answer(
-  { question, history }: z.infer<typeof Body>,
-  send: (e: ChatEvent) => void,
-  signal: AbortSignal,
-) {
-  const client = new Anthropic();
-
-  // Earlier turns go in as a plain-text transcript inside one user message,
-  // so no assistant turn (or its thinking blocks) is ever replayed or edited.
-  const transcript = history.length
-    ? `<earlier_conversation>\n${history.map((h) => `Visitor: ${h.q}\nStation Master: ${h.a}`).join("\n\n")}\n</earlier_conversation>\n\n`
-    : "";
-  const messages: Anthropic.Beta.BetaMessageParam[] = [
-    { role: "user", content: `${transcript}Visitor's question: ${question}` },
-  ];
-
-  for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
-    const stream = client.beta.messages.stream(
-      {
-        model: MODEL,
-        max_tokens: 4000,
-        betas: ["server-side-fallback-2026-07-01"],
-        fallbacks: "default", // re-run on a fallback model if this one declines
-        output_config: { effort: "low" }, // short Q&A: low effort keeps it quick and cheap
-        system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
-        tools: TOOLS,
-        messages,
-      },
-      { signal },
-    );
-    stream.on("text", (delta) => send({ t: "text", v: delta }));
-    const message = await stream.finalMessage();
-
-    if (message.stop_reason === "refusal") {
-      send({ t: "text", v: "I can't help with that one, but I'm happy to answer questions about Sulaiman's work." });
-      return;
-    }
-
-    const uses = message.content.filter(
-      (b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use",
-    );
-    // end_turn, or max_tokens on plain text: done. Never run a tool cut off at max_tokens.
-    if (message.stop_reason !== "tool_use" || uses.length === 0) return;
-
-    messages.push({ role: "assistant", content: message.content });
-    const results: Anthropic.Beta.BetaToolResultBlockParam[] = uses.map((u) => {
-      if (u.name === "show_line") {
-        const r = LineInput.safeParse(u.input);
-        if (r.success) {
-          send({ t: "action", name: "show_line", input: r.data });
-          return { type: "tool_result", tool_use_id: u.id, content: "Done. The map is showing it." };
-        }
-      } else if (u.name === "show_station") {
-        const r = StationInput.safeParse(u.input);
-        if (r.success) {
-          send({ t: "action", name: "show_station", input: r.data });
-          return { type: "tool_result", tool_use_id: u.id, content: "Done. The station's ticket is open." };
-        }
-      }
-      return { type: "tool_result", tool_use_id: u.id, is_error: true, content: "Invalid input: use one of the listed ids." };
-    });
-    messages.push({ role: "user", content: results });
-  }
-}
-
-function friendly(err: unknown): string {
-  const offline = `The Station Master is offline right now. You can still explore the map, or email Sulaiman at ${profile.email}.`;
-  if (err instanceof Anthropic.AuthenticationError) return offline;
-  if (err instanceof Anthropic.RateLimitError) return "The Station Master is busy right now. Please try again in a minute.";
-  if (err instanceof Anthropic.APIUserAbortError) return "Stopped.";
-  if (err instanceof Anthropic.APIError) return "The Station Master had trouble answering. Please try again.";
-  return offline;
 }
