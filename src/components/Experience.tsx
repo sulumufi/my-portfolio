@@ -109,6 +109,7 @@ export default function Experience({ children }: { children: ReactNode }) {
   }, []);
 
   const rideAnim = useRef(0);
+  const targetRef = useRef(-1); // the stop the ride is heading to (-1 = overview)
   const glideTo = useCallback(
     (target: number, ms = 420) => {
       cancelAnimationFrame(rideAnim.current);
@@ -130,22 +131,30 @@ export default function Experience({ children }: { children: ReactNode }) {
     const last = JOURNEY.length - 1;
     const clamp = (v: number) => Math.min(last, Math.max(0, v)); // once riding, the first stop is the floor
     const PX = Math.max(110, window.innerHeight * 0.2); // finger travel per stop
-    const WHEEL = PX * 2.2; // wheel delta per stop
-    let busyUntil = 0; // ignore input while the camera makes its first approach
-    /** true if this input was used up starting the ride (overview -> first stop) */
-    const start = (forward: boolean) => {
-      if (performance.now() < busyUntil) return true;
-      if (progressRef.current >= 0) return false;
-      if (forward) {
-        glideTo(0, 1600);
-        busyUntil = performance.now() + 1300;
+    /** Move one stop. The first forward input leaves the overview for stop 1; after that stop 1 is the floor.
+     *  Steps go to a target (not to "where the camera is now"), so input during a glide queues up instead of
+     *  being dropped. There is no busy window: every input counts. */
+    const step = (dir: number) => {
+      const t = targetRef.current;
+      if (t < 0) {
+        if (dir < 0) return;
+        targetRef.current = 0;
+        glideTo(0, 1000);
+        return;
       }
-      return true;
+      const next = clamp(t + dir);
+      if (next === t && Math.round(progressRef.current) === t) return;
+      targetRef.current = next;
+      glideTo(next, 650);
     };
 
     // touch: drag down = forward, up = back (desktop mouse drags still orbit)
     let id: number | null = null, lastY = 0, lastT = 0, v = 0, startY = 0;
-    const settle = () => glideTo(clamp(Math.round(progressRef.current + Math.max(-2, Math.min(2, (v * 260) / PX)))));
+    const settle = () => {
+      const t = clamp(Math.round(progressRef.current + Math.max(-2, Math.min(2, (v * 260) / PX))));
+      targetRef.current = t;
+      glideTo(t);
+    };
     const down = (e: PointerEvent) => {
       if (id !== null || e.pointerType === "mouse") return; // one finger rides; extra fingers are ignored
       if (!(e.target instanceof Element) || !e.target.closest(".city3d")) return;
@@ -158,8 +167,12 @@ export default function Experience({ children }: { children: ReactNode }) {
       if (e.pointerId !== id) return;
       e.stopPropagation();
       const dy = e.clientY - lastY;
-      if (progressRef.current < 0 || performance.now() < busyUntil) {
-        if (Math.abs(e.clientY - startY) > 24 && start(e.clientY > startY)) id = null;
+      if (targetRef.current < 0) {
+        // still on the overview: a clear drag down starts the ride
+        if (Math.abs(e.clientY - startY) > 24) {
+          step(e.clientY > startY ? 1 : -1);
+          id = null;
+        }
         return;
       }
       cancelAnimationFrame(rideAnim.current);
@@ -171,19 +184,37 @@ export default function Experience({ children }: { children: ReactNode }) {
     const up = (e: PointerEvent) => {
       if (e.pointerId !== id) return;
       id = null;
-      if (progressRef.current >= 0) settle();
+      if (targetRef.current >= 0) settle();
     };
 
-    // wheel / trackpad: scroll down = forward
-    let wheelIdle = 0;
+    // wheel / trackpad: one gesture = one stop (down = next, up = previous).
+    // A trackpad sends a stream of small deltas and then a long, decaying inertia tail. Counting raw distance
+    // made short swipes snap back to the same stop (the "stuck" camera), and waiting for a pause in the stream
+    // swallowed the next swipe when it started inside the previous tail. So a new gesture is recognised by
+    // any of: a pause, a change of direction, a fresh acceleration (delta jumps up again), or steady scrolling.
+    let acc = 0, armed = true, lastWheel = 0, lastDelta = 0, lastStep = 0;
     const wheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) return; // pinch / ctrl-zoom belongs to the camera
       e.preventDefault();
-      if (start(e.deltaY > 0)) return;
-      cancelAnimationFrame(rideAnim.current);
-      applyProgress(clamp(progressRef.current + e.deltaY / WHEEL));
-      clearTimeout(wheelIdle);
-      wheelIdle = window.setTimeout(() => glideTo(clamp(Math.round(progressRef.current))), 180);
+      const now = performance.now();
+      const d = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1);
+      if (!d) return;
+      const mag = Math.abs(d), sinceStep = now - lastStep;
+      const pause = now - lastWheel > 140;
+      const flip = lastDelta !== 0 && Math.sign(d) !== Math.sign(lastDelta);
+      const accel = sinceStep > 300 && mag > 8 && mag > Math.abs(lastDelta) * 1.6;
+      const steady = sinceStep > 650 && mag >= 20; // a mouse wheel spun continuously, or a long slow swipe
+      if (!armed && (pause || flip || accel || steady)) armed = true;
+      if (pause || flip) acc = 0;
+      lastWheel = now;
+      lastDelta = d;
+      if (!armed) return;
+      acc += d;
+      if (Math.abs(acc) < 25) return;
+      armed = false;
+      acc = 0;
+      lastStep = now;
+      step(d > 0 ? 1 : -1);
     };
 
     // keyboard: arrows, Page Up/Down, space
@@ -192,8 +223,7 @@ export default function Experience({ children }: { children: ReactNode }) {
       const dir = ["ArrowDown", "PageDown", " "].includes(e.key) ? 1 : ["ArrowUp", "PageUp"].includes(e.key) ? -1 : 0;
       if (!dir) return;
       e.preventDefault();
-      if (start(dir > 0)) return;
-      glideTo(clamp(Math.round(progressRef.current) + dir));
+      step(dir);
     };
 
     const opts = { capture: true };
@@ -204,7 +234,6 @@ export default function Experience({ children }: { children: ReactNode }) {
     el.addEventListener("wheel", wheel, { passive: false });
     window.addEventListener("keydown", key);
     return () => {
-      clearTimeout(wheelIdle);
       cancelAnimationFrame(rideAnim.current);
       el.removeEventListener("pointerdown", down, opts);
       el.removeEventListener("pointermove", move, opts);
@@ -214,6 +243,7 @@ export default function Experience({ children }: { children: ReactNode }) {
       window.removeEventListener("keydown", key);
       progressRef.current = -1;
       stopRef.current = -1;
+      targetRef.current = -1;
     };
   }, [journeyOn, applyProgress, glideTo]);
 
@@ -225,7 +255,8 @@ export default function Experience({ children }: { children: ReactNode }) {
         showStation(id);
         return;
       }
-      glideTo(idx, progressRef.current < 0 ? 1600 : 700);
+      targetRef.current = idx;
+      glideTo(idx, progressRef.current < 0 ? 1000 : 700);
     },
     [journeyOn, showStation, glideTo],
   );
@@ -244,6 +275,7 @@ export default function Experience({ children }: { children: ReactNode }) {
       setStop(-1);
       stopRef.current = -1;
       progressRef.current = -1;
+      targetRef.current = -1;
       window.scrollTo({ top: 0, behavior: "instant" });
     },
     [mode],
