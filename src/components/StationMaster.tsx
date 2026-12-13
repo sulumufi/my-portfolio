@@ -20,7 +20,7 @@ interface Msg {
 const SUGGESTIONS = [
   "What's his AI experience?",
   "Biggest performance win?",
-  "Has he used Temporal?",
+  "What's his core tech stack?",
   "Why hire him?",
 ];
 
@@ -165,7 +165,7 @@ export default function StationMaster({ open, onOpenChange, onAction, pending }:
   }
 
   const asked = new Set(msgs.filter((m) => m.role === "user").map((m) => m.text));
-  const suggestions = SUGGESTIONS.filter((s) => !asked.has(s)).slice(0, 3);
+  const suggestions = SUGGESTIONS.filter((s) => !asked.has(s));
 
   return (
     <>
